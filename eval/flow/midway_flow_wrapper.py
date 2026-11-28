@@ -31,6 +31,7 @@ includes [cls, (register tokens), patch tokens].  We must strip num_cls_tokens
 The default num_cls_tokens=1 covers standard DINOv2 (no register tokens).
 """
 
+import re
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -544,8 +545,13 @@ def build_midway_flow_model_from_checkpoint(
         # Official DINOv2 pretrain checkpoints store blocks flat: blocks.{i}.*
         # But the local ViT with block_chunks=1 stores them chunked: blocks.0.{i}.*
         # Remap so the block weights actually load instead of silently being dropped.
-        if getattr(model.backbone.frame_encoder, 'chunked_blocks', False):
-            import re
+        # TDV checkpoints were saved from the same chunked ViT, so their keys are
+        # already blocks.0.{i}.* -- remapping those again gives blocks.0.0.{i}.*,
+        # which strict=False then silently drops (all transformer blocks random).
+        already_chunked = any(
+            re.match(r'^backbone\.frame_encoder\.blocks\.\d+\.\d+\.', k) for k in encoder_state
+        )
+        if getattr(model.backbone.frame_encoder, 'chunked_blocks', False) and not already_chunked:
             remapped = {}
             for k, v in encoder_state.items():
                 k_new = re.sub(

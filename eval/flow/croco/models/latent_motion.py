@@ -11,6 +11,31 @@ import torch.nn as nn
 from .midway_blocks import Block, trunc_normal_, Mlp, CrossBlock
 
 
+def _init_pair_sincos_(param, num_pos, dim):
+    """Init a [1, 2*num_pos, dim] pos-embed with the same 2D sin-cos grid for
+    both images (+ a small image-2 offset so the decoder can tell them apart).
+
+    Zero init leaves the motion decoder position-blind for RoPE encoders
+    (e.g. V-JEPA), whose output tokens carry no absolute position: at lr 2e-5
+    the learned table stayed ~0 and flow collapsed to the zero-flow baseline.
+    """
+    import math
+    g = math.isqrt(num_pos)
+    if g * g != num_pos or dim % 4 != 0:
+        print(f"[latent_motion] sincos init skipped (num_pos={num_pos}, dim={dim})")
+        return
+    d = dim // 4
+    omega = 1.0 / (10000 ** (torch.arange(d, dtype=torch.float32) / d))
+    ys, xs = torch.meshgrid(torch.arange(g, dtype=torch.float32),
+                            torch.arange(g, dtype=torch.float32), indexing="ij")
+    oy, ox = ys.reshape(-1, 1) * omega, xs.reshape(-1, 1) * omega
+    pe = torch.cat([oy.sin(), oy.cos(), ox.sin(), ox.cos()], dim=1)  # [num_pos, dim]
+    img2 = torch.randn(1, dim) * 0.02
+    with torch.no_grad():
+        param.copy_(torch.cat([pe, pe + img2], dim=0).unsqueeze(0))
+    print(f"[latent_motion] decoder pos_embed: 2D sin-cos init ({g}x{g}, dim={dim})")
+
+
 class GatingProj(nn.Module):
     def __init__(self, dim, gating_dim, bias=None, tau=None, type='mlp',
                  norm_layer=nn.LayerNorm):
@@ -114,6 +139,7 @@ class IterativeLatentMotion(nn.Module):
                 else:
                     self.pos_embed = nn.Parameter(
                         torch.zeros(1, num_pos * 2, motion_dim))
+                    _init_pair_sincos_(self.pos_embed, num_pos, motion_dim)
 
             self.motion_depth = motion_depth
             self.motion_dim = motion_dim

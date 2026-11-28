@@ -49,8 +49,7 @@ path = snapshot_download(
     repo_type="model",
     allow_patterns=["checkpoints/**"],   # skip README/configs at the repo root
     local_dir=dest,
-    max_workers=8,
-    resume_download=True,               # safe to re-run after an interruption
+    max_workers=8,          # downloads always resume; no resume_download arg needed
 )
 print(f"\ndownloaded to: {path}")
 PY
