@@ -33,6 +33,15 @@
 #   sbatch --job-name=flowft_8c89d8e2 --export="$E" $S
 #   sbatch --job-name=flowft_8c89d8e2 --export="$E" --account=torch_pr_230_tandon_advanced $S
 #
+# DPT hooks: p-salt's auto default for a 12-block encoder is [11,19,27,35] =
+# img1's last encoder layer + three PREDICTOR outputs. img2 then reaches the
+# head only through the 10 global motion tokens, and flow stays at zero-flow
+# (EPE ~24.1) no matter what the pos-embeds are. TDV's working protocol
+# (flow_eval.slurm) uses --hooks_idx 15 19 31 35: two of the four hooks are
+# MOTION-block outputs, i.e. tokens that attended jointly over img1+img2.
+# This script passes the same layout, shifted by the encoder depth
+# (depth+3, depth+7, depth+19, depth+23); override with HOOKS="a b c d".
+#
 # Optional overrides via --export: LR (default 2e-5, TDV's fine-tune lr),
 # EPOCHS (default 60, same as the earlier SALT flow runs),
 # ENCODER_KEY (default "encoder"; use "target_encoder" for the EMA teacher of
@@ -89,7 +98,9 @@ export WANDB__SERVICE_WAIT=300
 export PYTHONPATH=${REPO}:${PYTHONPATH:-}
 
 FLOW_CKPTS=${REPO}/results/flow_ckpts
-RUN=flowft-${TAG}_sincos_predpos_lr${LR}_ep${EPOCHS}
+# "_mhooks" = motion-block DPT hooks; also keeps this run from resuming the
+# zero-flow checkpoints of the earlier *_sincos_predpos_* runs.
+RUN=flowft-${TAG}_sincos_predpos_mhooks_lr${LR}_ep${EPOCHS}
 [[ "${ENCODER_KEY}" != "encoder" ]] && RUN=${RUN}_${ENCODER_KEY}
 OUT=${REPO}/results/flow_eval/${RUN}
 
@@ -128,6 +139,24 @@ if [[ "${DATASET}" == *FlyingThings* ]]; then
   done
 fi
 
+# DPT hooks in TDV's layout, relative to this checkpoint's encoder depth.
+MOTION_DEPTH=4
+PREDICTOR_DEPTH=4   # train_midway.py default (not passed below)
+if [[ -z "${HOOKS:-}" ]]; then
+  DEPTH=$(python - "${CKPT}" "${ENCODER_KEY}" <<'PY' | tail -n 1
+import sys, torch
+from app.eval.adapters.vjepa_backbone import _extract_encoder_state, _infer_arch
+ckpt = torch.load(sys.argv[1], map_location="cpu", weights_only=False)
+print(_infer_arch(_extract_encoder_state(ckpt, sys.argv[2]))["depth"])
+PY
+  )
+  [[ "${DEPTH}" =~ ^[0-9]+$ ]] || { echo "could not read encoder depth from ${CKPT} (got '${DEPTH}') - aborting"; exit 1; }
+  STEP=$((MOTION_DEPTH + PREDICTOR_DEPTH))
+  HOOKS="$((DEPTH + MOTION_DEPTH - 1)) $((DEPTH + STEP - 1)) $((DEPTH + 2 * STEP + MOTION_DEPTH - 1)) $((DEPTH + 3 * STEP - 1))"
+fi
+read -r -a HOOKS_ARR <<< "${HOOKS}"
+[[ ${#HOOKS_ARR[@]} -eq 4 ]] || { echo "HOOKS must be 4 integers, got '${HOOKS}' - aborting"; exit 1; }
+
 RESUME_ARGS=()
 if [[ -f "${OUT}/checkpoint-last.pth" ]]; then
   echo "resuming from ${OUT}/checkpoint-last.pth (restart ${SLURM_RESTART_COUNT:-0})"
@@ -140,11 +169,14 @@ echo "src  : ${CKPT_SRC}"
 echo "ckpt : ${CKPT}"
 echo "out  : ${OUT}"
 echo "data : ${DATASET}"
+echo "hooks: ${HOOKS_ARR[*]}"
 
 if ! torchrun --standalone --nproc_per_node=2 app/eval/flow/train_midway.py flow \
     --wandb_project rethinking-jepa --wandb_run_name "${RUN}" \
     --pretrained "${CKPT}" --patch_size 16 --finetune_encoder --encoder_key "${ENCODER_KEY}" \
-    --motion_depth 4 --feature_block_type cross --decoder_feature_mode motion2-forward \
+    --motion_depth "${MOTION_DEPTH}" --predictor_depth "${PREDICTOR_DEPTH}" \
+    --hooks_idx "${HOOKS_ARR[@]}" \
+    --feature_block_type cross --decoder_feature_mode motion2-forward \
     --gating_type pred-vector --gating_bias 4 --pred_pos_embed \
     --dataset "${DATASET}" \
     --val_dataset "MPISintel('subval_cleanpass')+MPISintel('subval_finalpass')" \
