@@ -75,8 +75,13 @@ fi
 # -----------------------------------------------------------------------------
 
 set -uo pipefail
+# conda's activate hooks read unset vars (e.g. the salt env's env_vars.sh reads
+# $LD_LIBRARY_PATH), which aborts under `set -u` -- relax it while activating.
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+set +u
 source /scratch/sd6701/miniconda3/etc/profile.d/conda.sh
 conda activate salt
+set -u
 
 export LD_LIBRARY_PATH=/scratch/sd6701/miniconda3/envs/salt/lib:${LD_LIBRARY_PATH:-}
 export WANDB_MODE=online
