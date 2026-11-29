@@ -31,7 +31,9 @@
 #   sbatch --job-name=flowft_8c89d8e2 --export="$E" --account=torch_pr_230_tandon_advanced $S
 #
 # Optional overrides via --export: LR (default 2e-5, TDV's fine-tune lr),
-# EPOCHS (default 60, same as the earlier SALT flow runs).
+# EPOCHS (default 60, same as the earlier SALT flow runs),
+# ENCODER_KEY (default "encoder"; use "target_encoder" for the EMA teacher of
+# an upstream V-JEPA 2 checkpoint -- needs patch_psalt_flow_encoder_key.py).
 # ---------------------------------------------------------------------------
 
 REPO=/scratch/sd6701/salt/p-salt
@@ -41,6 +43,7 @@ TDV=/scratch/sd6701/tdv
 : "${CKPT_SRC:?pass CKPT_SRC via --export (path to the pretraining checkpoint.pth)}"
 LR="${LR:-2e-5}"
 EPOCHS="${EPOCHS:-60}"
+ENCODER_KEY="${ENCODER_KEY:-encoder}"
 
 # -- First-to-start wins (dual-account submission) ----------------------------
 SIBLINGS=$(squeue --me --name="${SLURM_JOB_NAME}" -h -o "%i %T" | grep -v "^${SLURM_JOB_ID} " || true)
@@ -70,6 +73,7 @@ export PYTHONPATH=${REPO}:${PYTHONPATH:-}
 
 FLOW_CKPTS=${REPO}/results/flow_ckpts
 RUN=flowft-${TAG}_sincos_lr${LR}_ep${EPOCHS}
+[[ "${ENCODER_KEY}" != "encoder" ]] && RUN=${RUN}_${ENCODER_KEY}
 OUT=${REPO}/results/flow_eval/${RUN}
 
 mkdir -p "${OUT}" "${REPO}/logs/flow_eval"
@@ -93,6 +97,8 @@ grep -q "_init_pair_sincos_" app/eval/flow/croco/models/latent_motion.py \
   || { echo "p-salt latent_motion.py lacks the sin-cos pos-embed fix - aborting"; exit 1; }
 python "${TDV}/job_scripts/eval/patch_psalt_flow_finetune.py" --check \
   || { echo "p-salt lacks --finetune_encoder (run patch_psalt_flow_finetune.py) - aborting"; exit 1; }
+python "${TDV}/job_scripts/eval/patch_psalt_flow_encoder_key.py" --check \
+  || { echo "p-salt lacks --encoder_key (run patch_psalt_flow_encoder_key.py) - aborting"; exit 1; }
 
 RESUME_ARGS=()
 if [[ -f "${OUT}/checkpoint-last.pth" ]]; then
@@ -101,14 +107,14 @@ if [[ -f "${OUT}/checkpoint-last.pth" ]]; then
 fi
 
 echo "node : $(hostname)   job: ${SLURM_JOB_ID}   account: ${SLURM_JOB_ACCOUNT:-?}"
-echo "tag  : ${TAG}   lr: ${LR}   epochs: ${EPOCHS}"
+echo "tag  : ${TAG}   lr: ${LR}   epochs: ${EPOCHS}   encoder_key: ${ENCODER_KEY}"
 echo "src  : ${CKPT_SRC}"
 echo "ckpt : ${CKPT}"
 echo "out  : ${OUT}"
 
 if ! torchrun --standalone --nproc_per_node=2 app/eval/flow/train_midway.py flow \
     --wandb_project rethinking-jepa --wandb_run_name "${RUN}" \
-    --pretrained "${CKPT}" --patch_size 16 --finetune_encoder \
+    --pretrained "${CKPT}" --patch_size 16 --finetune_encoder --encoder_key "${ENCODER_KEY}" \
     --motion_depth 4 --feature_block_type cross --decoder_feature_mode motion2-forward \
     --gating_type pred-vector --gating_bias 4 --no_pred_pos_embed \
     --dataset "40*MPISintel('subtrain_cleanpass')+40*MPISintel('subtrain_finalpass')+4*FlyingChairs('train')" \
