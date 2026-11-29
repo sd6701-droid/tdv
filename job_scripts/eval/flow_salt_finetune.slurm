@@ -21,6 +21,9 @@
 # Requires in p-salt (the script aborts if either is missing):
 #   * decoder pos-embed fix  (_init_pair_sincos_ in croco/models/latent_motion.py)
 #   * --finetune_encoder     (python /scratch/sd6701/tdv/job_scripts/eval/patch_psalt_flow_finetune.py)
+#   * --pred_pos_embed       (python /scratch/sd6701/tdv/job_scripts/eval/patch_psalt_flow_pred_pos.py)
+#     RoPE encoders give the predictor no absolute position; the DPT head reads
+#     only predictor outputs, so without it flow sits at zero-flow (EPE ~24.1).
 #
 # Submit (dual account, first to start wins). Use the SAME --job-name for the
 # two submissions of one checkpoint and a DIFFERENT one per checkpoint:
@@ -81,7 +84,7 @@ export WANDB__SERVICE_WAIT=300
 export PYTHONPATH=${REPO}:${PYTHONPATH:-}
 
 FLOW_CKPTS=${REPO}/results/flow_ckpts
-RUN=flowft-${TAG}_sincos_lr${LR}_ep${EPOCHS}
+RUN=flowft-${TAG}_sincos_predpos_lr${LR}_ep${EPOCHS}
 [[ "${ENCODER_KEY}" != "encoder" ]] && RUN=${RUN}_${ENCODER_KEY}
 OUT=${REPO}/results/flow_eval/${RUN}
 
@@ -108,6 +111,8 @@ python "${TDV}/job_scripts/eval/patch_psalt_flow_finetune.py" --check \
   || { echo "p-salt lacks --finetune_encoder (run patch_psalt_flow_finetune.py) - aborting"; exit 1; }
 python "${TDV}/job_scripts/eval/patch_psalt_flow_encoder_key.py" --check \
   || { echo "p-salt lacks --encoder_key (run patch_psalt_flow_encoder_key.py) - aborting"; exit 1; }
+python "${TDV}/job_scripts/eval/patch_psalt_flow_pred_pos.py" --check \
+  || { echo "p-salt lacks --pred_pos_embed (run patch_psalt_flow_pred_pos.py) - aborting"; exit 1; }
 
 # Fail fast (before torchrun) if a dataset the mix needs is missing.
 [[ -d "${SINTEL_ROOT}/training" ]] || { echo "MPI-Sintel missing: ${SINTEL_ROOT}/training - aborting"; exit 1; }
@@ -135,7 +140,7 @@ if ! torchrun --standalone --nproc_per_node=2 app/eval/flow/train_midway.py flow
     --wandb_project rethinking-jepa --wandb_run_name "${RUN}" \
     --pretrained "${CKPT}" --patch_size 16 --finetune_encoder --encoder_key "${ENCODER_KEY}" \
     --motion_depth 4 --feature_block_type cross --decoder_feature_mode motion2-forward \
-    --gating_type pred-vector --gating_bias 4 --no_pred_pos_embed \
+    --gating_type pred-vector --gating_bias 4 --pred_pos_embed \
     --dataset "${DATASET}" \
     --val_dataset "MPISintel('subval_cleanpass')+MPISintel('subval_finalpass')" \
     --dataset_dirs MPISintel="${SINTEL_ROOT}" FlyingThings="${FLYINGTHINGS_ROOT}" \
