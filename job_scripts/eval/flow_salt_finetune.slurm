@@ -45,6 +45,15 @@ LR="${LR:-2e-5}"
 EPOCHS="${EPOCHS:-60}"
 ENCODER_KEY="${ENCODER_KEY:-encoder}"
 
+# Training mix: Sintel + FlyingThings, as in TDV's flow protocol
+# (job_scripts/eval/flow_eval.slurm). FlyingChairs was purged from /scratch;
+# pass DATASET=... via --export to use another mix.
+DATASET="${DATASET:-40*MPISintel('subtrain_cleanpass')+40*MPISintel('subtrain_finalpass')+4*FlyingThings('train_allpass')}"
+SINTEL_ROOT=/scratch/sd6701/datasets/MPI-Sintel/
+# Our copy is NOT nested FlyingThings3D/FlyingThings3D (the code's default),
+# so pass the FlyingThings root directly via --dataset_dirs FlyingThings=...
+FLYINGTHINGS_ROOT=/scratch/sd6701/datasets/sceneflow/FlyingThings3D
+
 # -- First-to-start wins (dual-account submission) ----------------------------
 SIBLINGS=$(squeue --me --name="${SLURM_JOB_NAME}" -h -o "%i %T" | grep -v "^${SLURM_JOB_ID} " || true)
 if [[ -n "${SIBLINGS}" ]]; then
@@ -100,6 +109,15 @@ python "${TDV}/job_scripts/eval/patch_psalt_flow_finetune.py" --check \
 python "${TDV}/job_scripts/eval/patch_psalt_flow_encoder_key.py" --check \
   || { echo "p-salt lacks --encoder_key (run patch_psalt_flow_encoder_key.py) - aborting"; exit 1; }
 
+# Fail fast (before torchrun) if a dataset the mix needs is missing.
+[[ -d "${SINTEL_ROOT}/training" ]] || { echo "MPI-Sintel missing: ${SINTEL_ROOT}/training - aborting"; exit 1; }
+if [[ "${DATASET}" == *FlyingThings* ]]; then
+  FT=${FLYINGTHINGS_ROOT}
+  for d in frames_cleanpass frames_finalpass optical_flow/TRAIN; do
+    [[ -d "${FT}/${d}" ]] || { echo "FlyingThings missing: ${FT}/${d} - aborting"; exit 1; }
+  done
+fi
+
 RESUME_ARGS=()
 if [[ -f "${OUT}/checkpoint-last.pth" ]]; then
   echo "resuming from ${OUT}/checkpoint-last.pth (restart ${SLURM_RESTART_COUNT:-0})"
@@ -111,15 +129,16 @@ echo "tag  : ${TAG}   lr: ${LR}   epochs: ${EPOCHS}   encoder_key: ${ENCODER_KEY
 echo "src  : ${CKPT_SRC}"
 echo "ckpt : ${CKPT}"
 echo "out  : ${OUT}"
+echo "data : ${DATASET}"
 
 if ! torchrun --standalone --nproc_per_node=2 app/eval/flow/train_midway.py flow \
     --wandb_project rethinking-jepa --wandb_run_name "${RUN}" \
     --pretrained "${CKPT}" --patch_size 16 --finetune_encoder --encoder_key "${ENCODER_KEY}" \
     --motion_depth 4 --feature_block_type cross --decoder_feature_mode motion2-forward \
     --gating_type pred-vector --gating_bias 4 --no_pred_pos_embed \
-    --dataset "40*MPISintel('subtrain_cleanpass')+40*MPISintel('subtrain_finalpass')+4*FlyingChairs('train')" \
+    --dataset "${DATASET}" \
     --val_dataset "MPISintel('subval_cleanpass')+MPISintel('subval_finalpass')" \
-    --dataset_dirs MPISintel=/scratch/sd6701/datasets/MPI-Sintel/ FlyingChairs=/scratch/sd6701/datasets/FlyingChairs_release \
+    --dataset_dirs MPISintel="${SINTEL_ROOT}" FlyingThings="${FLYINGTHINGS_ROOT}" \
     --img_per_epoch 30000 --batch_size 8 --crop 224 224 --epochs "${EPOCHS}" \
     --criterion "LaplacianLossBounded()" --lr "${LR}" --num_workers 7 --amp 1 \
     --val_overlap 0.5 --eval_every 1 --log_flow_stack_every 10000 \
