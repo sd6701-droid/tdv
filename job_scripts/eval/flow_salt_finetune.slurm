@@ -1,11 +1,11 @@
 #!/bin/bash
 #SBATCH --gres=gpu:2
-#SBATCH --constraint=h100
+#SBATCH --constraint=l40s
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=240G
-#SBATCH --time=48:00:00
+#SBATCH --time=12:00:00
 #SBATCH --account=torch_pr_230_tandon_priority
 #SBATCH --job-name=flowft
 #SBATCH --output=/scratch/sd6701/salt/p-salt/logs/flow_eval/flowft_%x_%j.log
@@ -121,7 +121,7 @@ if ! torchrun --standalone --nproc_per_node=2 app/eval/flow/train_midway.py flow
     --val_dataset "MPISintel('subval_cleanpass')+MPISintel('subval_finalpass')" \
     --dataset_dirs MPISintel=/scratch/sd6701/datasets/MPI-Sintel/ FlyingChairs=/scratch/sd6701/datasets/FlyingChairs_release \
     --img_per_epoch 30000 --batch_size 8 --crop 224 224 --epochs "${EPOCHS}" \
-    --criterion "LaplacianLossBounded()" --lr "${LR}" --num_workers 14 --amp 1 \
+    --criterion "LaplacianLossBounded()" --lr "${LR}" --num_workers 7 --amp 1 \
     --val_overlap 0.5 --eval_every 1 --log_flow_stack_every 10000 \
     --output_dir "${OUT}" "${RESUME_ARGS[@]}"; then
   echo "torchrun failed (restart count ${SLURM_RESTART_COUNT:-0})"
