@@ -48,6 +48,8 @@ ap.add_argument("--synth", type=int, default=0,
                      "(wrap-around), gt flow is that constant shift. Solvable ONLY by comparing the two "
                      "images, and far easier than real flow. If EPE stays at zero-flow here, the "
                      "decoder/head cannot read img1-vs-img2 displacement at all.")
+ap.add_argument("--match_only", type=int, default=0,
+                help="1 = print the training-free feature-matching table and exit.")
 ap.add_argument("--hooks_idx", type=int, nargs="+", default=None,
                 help="DPT hooks; default = TDV layout (depth+3, +7, +19, +23). "
                      "Pass e.g. 11 19 27 35 to reproduce p-salt's old auto hooks.")
@@ -105,6 +107,47 @@ for i, (a, b) in enumerate(zip(f1, f2)):
     cos_tok = torch.nn.functional.cosine_similarity(a[:, :1], a[:, 1:], dim=-1).mean().item()
     print(f"  L{i:2d} shape {tuple(a.shape)} |x| {a.norm(dim=-1).mean():9.2f}  max {a.abs().max():9.1f}"
           f"  tok-tok cos {cos_tok:+.3f}   rel diff {rel:.3f}")
+
+
+# -- training-free check: do the encoder features contain correspondence at all? --------------
+# For every img1 token take the most similar (cosine) img2 token and read the flow off the two
+# grid positions. No decoder, no head, no training. "<16px" = share of tokens whose matched flow
+# is within one patch of the ground truth. Compare each row with the zero-flow row.
+import torch.nn.functional as F  # noqa: E402
+
+
+def _match(fa, fb, gt_tok, ok):
+    a, b = F.normalize(fa.float(), dim=-1), F.normalize(fb.float(), dim=-1)
+    j = (a @ b.transpose(1, 2)).argmax(-1)                      # [B, N] best img2 token per img1 token
+    n = a.shape[1]
+    g = int(round(n ** 0.5))
+    ps = im1.shape[-1] // g
+    i = torch.arange(n, device=j.device)[None]
+    fl = torch.stack([((j % g) - (i % g)) * ps, ((j // g) - (i // g)) * ps], -1).float()
+    err = (fl - gt_tok).norm(dim=-1)[ok]
+    return err.mean().item(), (err < ps).float().mean().item()
+
+
+with torch.no_grad():
+    _g = int(round(f1[0].shape[1] ** 0.5))
+    _ps = im1.shape[-1] // _g
+    gt_tok = F.avg_pool2d(gtz, _ps).flatten(2).transpose(1, 2)              # [B, N, 2]
+    ok_tok = F.avg_pool2d(valid.float()[:, None], _ps).flatten(1) == 1
+    zero = gt_tok.norm(dim=-1)[ok_tok]
+    S = 2 * _ps                                                              # synthetic shift: 2 patches
+    im2s = torch.roll(im1, (S, S), dims=(2, 3))
+    f2s = model.backbone._encode_all_layers(im2s)
+    gt_s = torch.full_like(gt_tok, float(S))
+    ok_s = torch.ones_like(ok_tok)
+    print(f"\n== nearest-neighbour feature matching (no training)   real Sintel pair        img2 = img1 shifted {S}px")
+    print(f"  zero-flow          EPE {zero.mean():6.2f}  <{_ps}px {(zero < _ps).float().mean():.3f}"
+          f"        EPE {gt_s.norm(dim=-1).mean():6.2f}  <{_ps}px 0.000")
+    for i, (a, b, c) in enumerate(zip(f1, f2, f2s)):
+        e, r = _match(a, b, gt_tok, ok_tok)
+        es, rs = _match(a, c, gt_s, ok_s)
+        print(f"  L{i:2d} match          EPE {e:6.2f}  <{_ps}px {r:.3f}        EPE {es:6.2f}  <{_ps}px {rs:.3f}")
+if args.match_only:
+    sys.exit(0)
 
 
 def fwd(a, b):
