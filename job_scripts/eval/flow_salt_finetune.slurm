@@ -56,6 +56,9 @@ TDV=/scratch/sd6701/tdv
 LR="${LR:-2e-5}"
 EPOCHS="${EPOCHS:-60}"
 ENCODER_KEY="${ENCODER_KEY:-encoder}"
+# FINETUNE=0 keeps the encoder frozen (decoder + DPT head only). diag_psalt_flow.py on a
+# synthetic-shift task: frozen encoder leaves zero-flow within 2000 steps, fine-tuned does not.
+FINETUNE="${FINETUNE:-1}"
 
 # Training mix: Sintel + FlyingThings, as in TDV's flow protocol
 # (job_scripts/eval/flow_eval.slurm). FlyingChairs was purged from /scratch;
@@ -102,6 +105,10 @@ FLOW_CKPTS=${REPO}/results/flow_ckpts
 # zero-flow checkpoints of the earlier *_sincos_predpos_* runs.
 RUN=flowft-${TAG}_sincos_predpos_mhooks_lr${LR}_ep${EPOCHS}
 [[ "${ENCODER_KEY}" != "encoder" ]] && RUN=${RUN}_${ENCODER_KEY}
+FT_ARGS=(--finetune_encoder)
+if [[ "${FINETUNE}" == "0" ]]; then FT_ARGS=(); RUN=${RUN}_frozen; fi
+# Non-default hooks get their own output dir so they never resume another layout's checkpoint.
+[[ -n "${HOOKS:-}" ]] && RUN=${RUN}_h${HOOKS// /-}
 OUT=${REPO}/results/flow_eval/${RUN}
 
 mkdir -p "${OUT}" "${REPO}/logs/flow_eval"
@@ -170,10 +177,11 @@ echo "ckpt : ${CKPT}"
 echo "out  : ${OUT}"
 echo "data : ${DATASET}"
 echo "hooks: ${HOOKS_ARR[*]}"
+echo "finetune_encoder: ${FINETUNE}"
 
 if ! torchrun --standalone --nproc_per_node=2 app/eval/flow/train_midway.py flow \
     --wandb_project rethinking-jepa --wandb_run_name "${RUN}" \
-    --pretrained "${CKPT}" --patch_size 16 --finetune_encoder --encoder_key "${ENCODER_KEY}" \
+    --pretrained "${CKPT}" --patch_size 16 "${FT_ARGS[@]}" --encoder_key "${ENCODER_KEY}" \
     --motion_depth "${MOTION_DEPTH}" --predictor_depth "${PREDICTOR_DEPTH}" \
     --hooks_idx "${HOOKS_ARR[@]}" \
     --feature_block_type cross --decoder_feature_mode motion2-forward \
