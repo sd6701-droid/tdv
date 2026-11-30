@@ -36,6 +36,8 @@ SINTEL_URL=http://files.is.tue.mpg.de/sintel/MPI-Sintel-complete.zip
 FT_URL=https://lmb.informatik.uni-freiburg.de/data/SceneFlowDatasets_CVPR16/Release_april16/data/FlyingThings3D
 
 fetch() {  # fetch <url> <file>
+  # SKIP_FETCH=1: the archive was already assembled by download_flow_chunked.sh
+  if [[ "${SKIP_FETCH:-0}" == "1" && -s "$2" ]]; then echo "[$(date +%T)] using existing $2"; return 0; fi
   echo "[$(date +%T)] downloading $1"
   wget -c --tries=20 --waitretry=30 --progress=dot:giga -O "$2" "$1"
 }
