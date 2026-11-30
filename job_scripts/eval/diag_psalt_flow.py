@@ -43,6 +43,11 @@ ap.add_argument("--fresh", type=int, default=0,
                 help="1 = draw a NEW random batch every step instead of overfitting one batch. "
                      "One fixed batch can be memorised from img1 alone, so only --fresh 1 shows "
                      "whether the model actually uses img2 (EPE must drop below zero-flow EPE).")
+ap.add_argument("--synth", type=int, default=0,
+                help="N>0 = positive control: img2 is img1 shifted by a random (dx,dy) in [-N,N] px "
+                     "(wrap-around), gt flow is that constant shift. Solvable ONLY by comparing the two "
+                     "images, and far easier than real flow. If EPE stays at zero-flow here, the "
+                     "decoder/head cannot read img1-vs-img2 displacement at all.")
 ap.add_argument("--hooks_idx", type=int, nargs="+", default=None,
                 help="DPT hooks; default = TDV layout (depth+3, +7, +19, +23). "
                      "Pass e.g. 11 19 27 35 to reproduce p-salt's old auto hooks.")
@@ -145,6 +150,13 @@ for step in range(1, args.steps + 1):
         gt = torch.stack([b[2] for b in batch]).to(dev)
         valid = torch.isfinite(gt).all(1)
         gtz = torch.nan_to_num(gt)
+    if args.synth:
+        sh = torch.randint(-args.synth, args.synth + 1, (im1.shape[0], 2))  # (dx, dy) per sample
+        im2 = torch.stack([torch.roll(im1[k], (int(sh[k, 1]), int(sh[k, 0])), dims=(1, 2))
+                           for k in range(im1.shape[0])])
+        gt = sh.to(dev).float()[:, :, None, None].expand(-1, -1, *im1.shape[-2:]).contiguous()
+        valid = torch.ones_like(gt[:, 0], dtype=torch.bool)
+        gtz = gt
     with torch.autocast("cuda", dtype=torch.float16, enabled=bool(args.amp)):
         out = model(im1, im2)
         pred, conf = out[:, :2], out[:, 2:3]
