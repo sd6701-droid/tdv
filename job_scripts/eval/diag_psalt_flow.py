@@ -50,6 +50,12 @@ ap.add_argument("--synth", type=int, default=0,
                      "decoder/head cannot read img1-vs-img2 displacement at all.")
 ap.add_argument("--match_only", type=int, default=0,
                 help="1 = print the training-free feature-matching table and exit.")
+ap.add_argument("--pos_scale", type=float, default=1.0,
+                help="Multiply the decoder + predictor pos-embeds by this after building. The sin-cos "
+                     "tables have ~0.7 rms per dim, several times the projected content features; "
+                     "<1 tests whether position is drowning out content in the motion blocks.")
+ap.add_argument("--dfm", default="motion2-forward",
+                help="decoder_feature_mode. 'motion' hooks the img1-slot motion tokens instead of img2's.")
 ap.add_argument("--hooks_idx", type=int, nargs="+", default=None,
                 help="DPT hooks; default = TDV layout (depth+3, +7, +19, +23). "
                      "Pass e.g. 11 19 27 35 to reproduce p-salt's old auto hooks.")
@@ -66,7 +72,7 @@ print("hooks_idx:", args.hooks_idx)
 
 kw = dict(num_channels=3, hooks_idx=args.hooks_idx, feature_levels=[2, 5, 8, 11], motion_dim=192, motion_depth=4,
           motion_tokens=10, predictor_depth=4, motion_agg_type="add",
-          feature_block_type="cross", decoder_feature_mode="motion2-forward",
+          feature_block_type="cross", decoder_feature_mode=args.dfm,
           gating_type="pred-vector", gating_bias=4.0,
           use_pred_pos_embed=bool(args.pred_pos_embed), num_patches=196,
           img_size=224, encoder_key=args.encoder_key, device=dev)
@@ -77,6 +83,13 @@ except TypeError:  # unpatched builder
     model, info = build_vjepa_flow_model_from_checkpoint(args.pretrained, **kw)
 model.train()
 print("info:", info)
+if args.pos_scale != 1.0:
+    with torch.no_grad():
+        for _n in ("pos_embed", "pred_pos_embed"):
+            _p = getattr(model.backbone.decoder, _n, None)
+            if _p is not None:
+                _p.mul_(args.pos_scale)
+                print(f"[diag] {_n} scaled by {args.pos_scale}: rms {_p.pow(2).mean().sqrt():.3f}")
 
 dsf.set_dataset_dirs([f"MPISintel={args.sintel}"])
 ds = dsf.get_train_dataset_flow("MPISintel('subtrain_cleanpass')", crop_size=(224, 224))
